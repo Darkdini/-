@@ -34,12 +34,21 @@ fi
 echo "[*] Локальная сеть: $CIDR"
 echo "[*] Этап 1/2 — поиск активных устройств..."
 
-# --- Поиск живых хостов (ping-скан) ---
-HOSTS=$(nmap -sn "$CIDR" -oG - 2>/dev/null \
+# ICMP ping без root на Android не работает.
+# Используем TCP-ping на порты 80 и 443 для обнаружения хостов.
+HOSTS=$(nmap -sn -PS80,443 -PU53 --unprivileged "$CIDR" -oG - 2>/dev/null \
     | awk '/Up$/{print $2}')
+
+# Фолбэк: если TCP-ping тоже ничего не нашёл — сканируем всю подсеть напрямую
+if [ -z "$HOSTS" ]; then
+    echo "[!] Ping-скан не нашёл устройств — пробую прямой скан подсети (-Pn)..."
+    HOSTS=$(nmap -sT -Pn -F --open "$CIDR" -oG - 2>/dev/null \
+        | awk '/open/{print $2}' | sort -u)
+fi
 
 if [ -z "$HOSTS" ]; then
     echo "[!] Активные устройства не найдены."
+    echo "    Проверь, что Wi-Fi подключён, и попробуй ввести подсеть вручную."
     exit 1
 fi
 
@@ -59,10 +68,11 @@ for ip in $HOSTS; do
         echo "Host: $ip"
     } >> "$OUTPUT"
 
-    # -sT  : TCP connect (без root)
-    # -F   : быстрый скан 100 популярных портов (убери для всех 1000)
-    # -sV  : определение версии сервиса
-    nmap -sT -F -sV "$ip" 2>/dev/null \
+    # -sT        : TCP connect (без root)
+    # -Pn        : не пинговать, сразу сканировать (нужно без root)
+    # -F         : 100 популярных портов (убери для всех 1000)
+    # -sV        : версия сервиса
+    nmap -sT -Pn -F -sV "$ip" 2>/dev/null \
         | tee -a "$OUTPUT" \
         | grep -E '^[0-9]+/(tcp|udp)' \
         | sed 's/^/      /'
